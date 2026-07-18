@@ -1,0 +1,8 @@
+The original prespecified TPEC rule used:
+rho_detrended > 0.60
+gradient_ratio < 0.25
+warning persistence = 2 epochs
+
+Across the original experiment, TPEC emitted zero warnings and zero
+interventions. The original results are retained as a prespecified
+threshold-feasibility pilot and are not used as the final evaluation.

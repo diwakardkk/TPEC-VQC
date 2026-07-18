@@ -1,0 +1,79 @@
+project:
+  name: "TPEC-VQC"
+  description: "Trajectory-adaptive early warning development calibration"
+  output_dir: "outputs"
+phase:
+  name: "development"
+  output_root: "outputs/development"
+data:
+  make_circles:
+    n_samples: 120
+    factor: 0.45
+    noise: 0.10
+    random_state: 42
+    raw_file: "data/raw/make_circles_120.csv"
+  iris:
+    url: "https://archive.ics.uci.edu/static/public/53/iris.zip"
+    zip_file: "data/raw/iris.zip"
+    extract_dir: "data/raw/iris"
+    processed_file: "data/processed/iris_binary_100.csv"
+split:
+  seeds: [101, 202, 303, 404, 505]
+  final_seeds: [61, 72, 83, 94, 105, 116, 127, 138]
+  diagnostic_seeds: [701, 702, 703]
+  train_size: 0.60
+  validation_size: 0.20
+  test_size: 0.20
+circuit:
+  n_qubits: 4
+  depths: [1, 5]
+  init_mean: 0.0
+  init_std: 0.10
+  device_priority: ["lightning.gpu", "lightning.qubit", "default.qubit"]
+  allow_gpu: true
+training:
+  epochs: 60
+  smoke_epochs: 12
+  batch_size: 12
+  learning_rate: 0.05
+  optimizer: "sgd"
+  momentum: 0.0
+  base_shots: 64
+  intervention_shots: 128
+  intervention_duration: 5
+triggers:
+  methods: ["trajectory_collection"]
+  method_order: ["trajectory_collection"]
+  monitor_window: 15
+  monitor_stride: 1
+  warning_persistence: 2
+  gradient_ratio_threshold: 0.40
+  autocorrelation_threshold: 0.30
+  max_interventions_per_run: 2
+  low_gradient_reference_epochs: 10
+  loss_patience_epochs: 10
+  matched_random_start_epoch: 15
+  score_thresholds: [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60]
+  rho_thresholds: [0.20, 0.25, 0.30, 0.35, 0.40, 0.45]
+  gradient_ratio_thresholds: [0.30, 0.35, 0.40, 0.45, 0.50, 0.60]
+stagnation:
+  future_horizon: 10
+  relative_loss_improvement_threshold: 0.01
+  accuracy_improvement_threshold: 0.02
+statistics:
+  bootstrap_resamples: 5000
+  bootstrap_seed: 2026
+plots:
+  dpi: 600
+  figure_width_single: 3.5
+  figure_width_double: 7.2
+  font_size: 9
+  label_size: 9
+  title_size: 10
+  legend_size: 8
+  line_width: 1.4
+  marker_size: 5
+runtime:
+  default_n_jobs: 1
+  fail_fast: false
+  epsilon: 1.0e-8

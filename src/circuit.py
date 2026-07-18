@@ -10,19 +10,32 @@ import pennylane as qml
 from pennylane import numpy as pnp
 
 
+def _device_smoke_test(name: str, n_qubits: int, shots: int | None) -> bool:
+    """Return whether a PennyLane device can execute a tiny QNode."""
+    try:
+        dev = qml.device(name, wires=n_qubits, shots=shots)
+
+        @qml.qnode(dev)
+        def tiny() -> Any:
+            qml.RY(0.1, wires=0)
+            return qml.expval(qml.PauliZ(0))
+
+        value = tiny()
+        return np.isfinite(float(value))
+    except Exception:
+        return False
+
+
 def select_device(requested: str | None, cfg: dict[str, Any]) -> str:
-    """Select the first available PennyLane device."""
-    priorities = [requested] if requested else list(cfg["circuit"]["device_priority"])
+    """Select the first operational PennyLane device."""
+    requested = None if requested in {None, "auto"} else requested
+    priorities = [requested] if requested else list(cfg["circuit"].get("device_priority", ["lightning.gpu", "lightning.qubit", "default.qubit"]))
     if not cfg["circuit"].get("allow_gpu", True):
         priorities = [p for p in priorities if p != "lightning.gpu"]
     priorities = [p for p in priorities if p]
     for name in priorities:
-        try:
-            dev = qml.device(name, wires=cfg["circuit"]["n_qubits"], shots=cfg["training"]["base_shots"])
-            _ = dev.name
+        if _device_smoke_test(str(name), cfg["circuit"]["n_qubits"], cfg["training"]["base_shots"]):
             return str(name)
-        except Exception:
-            continue
     return "default.qubit"
 
 
@@ -64,25 +77,26 @@ class VQCModel:
 
     device_name: str
     n_qubits: int
-    qnodes: dict[int, Callable[..., Any]]
+    qnodes: dict[Any, Callable[..., Any]]
 
     @classmethod
     def create(cls, device_name: str, n_qubits: int) -> "VQCModel":
         return cls(device_name=device_name, n_qubits=n_qubits, qnodes={})
 
-    def qnode(self, shots: int) -> Callable[..., Any]:
+    def qnode(self, shots: int | None) -> Callable[..., Any]:
         """Return a cached QNode for the requested shot count."""
-        if shots not in self.qnodes:
-            dev = qml.device(self.device_name, wires=self.n_qubits, shots=int(shots))
+        key = "analytic" if shots is None else int(shots)
+        if key not in self.qnodes:
+            dev = qml.device(self.device_name, wires=self.n_qubits, shots=None if shots is None else int(shots))
 
             @qml.qnode(dev, interface="autograd", diff_method="parameter-shift")
             def circuit(x: Any, weights: Any) -> Any:
                 return variational_circuit(x, weights, self.n_qubits)
 
-            self.qnodes[int(shots)] = circuit
-        return self.qnodes[int(shots)]
+            self.qnodes[key] = circuit
+        return self.qnodes[key]
 
-    def probabilities(self, x: np.ndarray, weights: np.ndarray, shots: int) -> np.ndarray:
+    def probabilities(self, x: np.ndarray, weights: np.ndarray, shots: int | None) -> np.ndarray:
         """Predict class-one probabilities for a batch."""
         circuit = self.qnode(shots)
         w = pnp.array(weights, requires_grad=False)
@@ -92,7 +106,7 @@ class VQCModel:
             probs.append(pnp.clip((1.0 + expval) / 2.0, 1e-7, 1.0 - 1e-7))
         return np.asarray(probs, dtype=float)
 
-    def loss(self, weights: Any, x_batch: np.ndarray, y_batch: np.ndarray, shots: int) -> Any:
+    def loss(self, weights: Any, x_batch: np.ndarray, y_batch: np.ndarray, shots: int | None) -> Any:
         """Finite-shot mini-batch BCE loss."""
         circuit = self.qnode(shots)
         probs = []
@@ -101,7 +115,7 @@ class VQCModel:
             probs.append(pnp.clip((1.0 + expval) / 2.0, 1e-7, 1.0 - 1e-7))
         return binary_cross_entropy(pnp.array(y_batch, requires_grad=False), pnp.stack(probs))
 
-    def gradient(self, weights: np.ndarray, x_batch: np.ndarray, y_batch: np.ndarray, shots: int) -> tuple[np.ndarray, float]:
+    def gradient(self, weights: np.ndarray, x_batch: np.ndarray, y_batch: np.ndarray, shots: int | None) -> tuple[np.ndarray, float]:
         """Compute a parameter-shift gradient and loss value."""
         w = pnp.array(weights, requires_grad=True)
         loss_fn = lambda ww: self.loss(ww, x_batch, y_batch, shots)
@@ -111,13 +125,14 @@ class VQCModel:
         return grad_arr, float(value)
 
 
-def estimate_epoch_cost(n_samples_train: int, n_samples_val: int, batch_size: int, n_params: int, shots: int) -> dict[str, int]:
+def estimate_epoch_cost(n_samples_train: int, n_samples_val: int, batch_size: int, n_params: int, shots: int | None) -> dict[str, int | None]:
     """Estimate QNode calls and circuit executions for one epoch."""
     grad_calls = batch_size * (2 * n_params + 1)
     eval_calls = n_samples_train + n_samples_val
     qnode_calls = grad_calls + eval_calls
+    total_shots = None if shots is None else int(qnode_calls * shots)
     return {
         "qnode_calls": int(qnode_calls),
         "circuit_executions": int(qnode_calls),
-        "shots": int(qnode_calls * shots),
+        "shots": total_shots,
     }

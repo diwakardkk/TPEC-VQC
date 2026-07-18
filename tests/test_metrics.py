@@ -22,7 +22,8 @@ def test_stagnation_ground_truth_and_lead_time() -> None:
     assert events["stagnation_event"].any()
     summary, warnings = warning_metrics(history, events, horizon=3)
     assert summary["number_of_warnings"] == 1
-    assert warnings.loc[0, "lead_time"] in {1, 2, 3}
+    assert summary["false_warnings"] == 1
+    assert warnings.loc[0, "lead_time"] is None
 
 
 def test_zero_event_warning_handling() -> None:
@@ -48,4 +49,3 @@ def test_cumulative_shot_accounting() -> None:
     qnode_calls = np.array([10, 10, 10])
     shots = np.array([64, 128, 64])
     assert int(np.sum(qnode_calls * shots)) == 2560
-

@@ -73,6 +73,47 @@ def stagnation_events(history: pd.DataFrame, horizon: int, rel_loss_threshold: f
     return pd.DataFrame(rows)
 
 
+def stagnation_onsets(events: pd.DataFrame) -> list[int]:
+    """Return first epochs of contiguous stagnation-event regions."""
+    if events.empty or "stagnation_event" not in events:
+        return []
+    flags = events["stagnation_event"].astype(bool).to_numpy()
+    epochs = events["epoch"].to_numpy(int)
+    onsets: list[int] = []
+    previous = False
+    for epoch, flag in zip(epochs, flags):
+        if flag and not previous:
+            onsets.append(int(epoch))
+        previous = bool(flag)
+    return onsets
+
+
+def match_warning_events(warning_epochs: list[int] | np.ndarray, stagnation_onset_epochs: list[int] | np.ndarray, horizon: int = 10) -> dict[str, Any]:
+    """Match warnings to the earliest eligible unmatched future stagnation onset."""
+    warnings = [int(w) for w in sorted(warning_epochs)]
+    events = [int(e) for e in sorted(stagnation_onset_epochs)]
+    matched_events: set[int] = set()
+    pairs: list[dict[str, int]] = []
+    false_positives = 0
+    for warning in warnings:
+        eligible = [event for event in events if event not in matched_events and 1 <= event - warning <= horizon]
+        if eligible:
+            event = eligible[0]
+            matched_events.add(event)
+            pairs.append({"warning_epoch": warning, "stagnation_epoch": event, "lead_time": event - warning})
+        else:
+            false_positives += 1
+    false_negatives = len(events) - len(matched_events)
+    lead_times = [pair["lead_time"] for pair in pairs]
+    return {
+        "true_positives": len(pairs),
+        "false_positives": false_positives,
+        "false_negatives": false_negatives,
+        "matched_event_pairs": pairs,
+        "lead_times": lead_times,
+    }
+
+
 def warning_metrics(history: pd.DataFrame, events: pd.DataFrame, horizon: int) -> tuple[dict[str, Any], pd.DataFrame]:
     """Score warnings against future stagnation events."""
     columns = [
@@ -90,17 +131,17 @@ def warning_metrics(history: pd.DataFrame, events: pd.DataFrame, horizon: int) -
         "additional_shots",
     ]
     warnings = history[history["warning_emitted"].astype(bool)].copy()
-    event_epochs = events.loc[events["stagnation_event"].astype(bool), "epoch"].to_numpy(int)
+    event_epochs = np.asarray(stagnation_onsets(events), dtype=int)
+    match = match_warning_events(warnings["epoch"].to_numpy(int) if len(warnings) else [], event_epochs, horizon)
+    pair_by_warning = {pair["warning_epoch"]: pair for pair in match["matched_event_pairs"]}
     rows = []
-    tp = 0
     lead_times: list[int] = []
     for _, row in warnings.iterrows():
         epoch = int(row["epoch"])
-        future = event_epochs[(event_epochs > epoch) & (event_epochs <= epoch + horizon)]
-        is_tp = len(future) > 0
-        stag_epoch = int(future[0]) if is_tp else None
-        lead = int(stag_epoch - epoch) if is_tp else None
-        tp += int(is_tp)
+        pair = pair_by_warning.get(epoch)
+        is_tp = pair is not None
+        stag_epoch = int(pair["stagnation_epoch"]) if pair else None
+        lead = int(pair["lead_time"]) if pair else None
         if lead is not None:
             lead_times.append(lead)
         rows.append(
@@ -119,13 +160,9 @@ def warning_metrics(history: pd.DataFrame, events: pd.DataFrame, horizon: int) -
                 "additional_shots": int(row.get("additional_shots", 0)),
             }
         )
-    warned_events = 0
-    warning_epochs = warnings["epoch"].to_numpy(int) if len(warnings) else np.array([], dtype=int)
-    for event_epoch in event_epochs:
-        prior = warning_epochs[(warning_epochs < event_epoch) & (warning_epochs >= event_epoch - horizon)]
-        warned_events += int(len(prior) > 0)
+    tp = int(match["true_positives"])
     precision = tp / len(warnings) if len(warnings) else np.nan
-    recall = warned_events / len(event_epochs) if len(event_epochs) else np.nan
+    recall = tp / len(event_epochs) if len(event_epochs) else np.nan
     f1 = 2 * precision * recall / (precision + recall) if np.isfinite(precision) and np.isfinite(recall) and precision + recall > 0 else np.nan
     lead_arr = np.asarray(lead_times, dtype=float)
     summary = {
@@ -136,7 +173,8 @@ def warning_metrics(history: pd.DataFrame, events: pd.DataFrame, horizon: int) -
         "lead_time_median": float(np.median(lead_arr)) if len(lead_arr) else None,
         "lead_time_std": float(np.std(lead_arr, ddof=1)) if len(lead_arr) > 1 else None,
         "lead_time_iqr": float(np.percentile(lead_arr, 75) - np.percentile(lead_arr, 25)) if len(lead_arr) else None,
-        "false_warnings": int(len(warnings) - tp),
+        "false_warnings": int(match["false_positives"]),
+        "false_negatives": int(match["false_negatives"]),
         "number_of_warnings": int(len(warnings)),
         "number_of_stagnation_events": int(len(event_epochs)),
     }

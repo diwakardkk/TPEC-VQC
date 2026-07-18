@@ -14,7 +14,7 @@ from sklearn.datasets import load_iris, make_circles
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from .config import project_path
+from .config import output_root, project_path
 from .utils import write_json
 
 
@@ -142,7 +142,13 @@ def load_dataset(dataset: str, cfg: dict[str, Any], force: bool = False, logger:
 
 def split_indices(dataset: str, y: np.ndarray, seed: int, cfg: dict[str, Any]) -> dict[str, np.ndarray]:
     """Create or load deterministic stratified train/validation/test indices."""
-    path = project_path("outputs", dataset, "runs", f"split_seed_{seed}.npz")
+    root = output_root(cfg)
+    if cfg.get("phase", {}).get("name") == "development":
+        path = root / "runs" / dataset / f"split_seed_{seed}.npz"
+    elif cfg.get("phase", {}).get("name") == "final":
+        path = root / dataset / "runs" / f"split_seed_{seed}.npz"
+    else:
+        path = project_path("outputs", dataset, "runs", f"split_seed_{seed}.npz")
     if path.exists():
         loaded = np.load(path)
         return {k: loaded[k] for k in ["train_idx", "validation_idx", "test_idx"]}
@@ -210,4 +216,3 @@ def prepare_split_bundle(dataset: str, seed: int, cfg: dict[str, Any], force_dat
 def save_scaler(path: str | Path, scaler_info: dict[str, Any]) -> None:
     """Save scaler parameters."""
     write_json(path, scaler_info)
-

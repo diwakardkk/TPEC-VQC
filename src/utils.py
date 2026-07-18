@@ -18,7 +18,7 @@ import scipy
 import sklearn
 import yaml
 
-from .config import project_path
+from .config import output_root, project_path
 
 
 def to_builtin(obj: Any) -> Any:
@@ -120,9 +120,17 @@ def save_table(df: pd.DataFrame, csv_path: str | Path, xlsx_path: str | Path) ->
             ws.column_dimensions[column_cells[0].column_letter].width = min(max(max_len + 2, 10), 42)
 
 
-def run_folder(dataset: str, depth: int, seed: int, method: str) -> Path:
+def run_folder(dataset: str, depth: int, seed: int, method: str, cfg: dict[str, Any] | None = None) -> Path:
     """Return the run output directory for one experiment."""
-    return project_path("outputs", dataset, "runs", f"depth_{depth}", f"seed_{seed}", method)
+    root = output_root(cfg)
+    phase = cfg.get("phase", {}).get("name") if cfg else None
+    if phase == "development":
+        return root / "runs" / dataset / f"depth_{depth}" / f"seed_{seed}" / method
+    if phase == "final":
+        return root / dataset / "runs" / f"depth_{depth}" / f"seed_{seed}" / method
+    if phase == "diagnostic":
+        return project_path("outputs", "diagnostics", "exact_vs_finite", dataset, f"depth_{depth}", f"seed_{seed}", method)
+    return root / dataset / "runs" / f"depth_{depth}" / f"seed_{seed}" / method
 
 
 def run_is_completed(folder: str | Path) -> bool:
@@ -148,6 +156,94 @@ def run_is_completed(folder: str | Path) -> bool:
         return False
 
 
+def validate_completed_run(run_dir: Path, expected_config: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Strictly validate that a saved run matches the requested configuration."""
+    reasons: list[str] = []
+    run_dir = Path(run_dir)
+    mandatory = [
+        "config.json",
+        "history.csv",
+        "warnings.csv",
+        "stagnation_events.csv",
+        "metrics.json",
+        "test_predictions.csv",
+        "best_weights.npy",
+        "initial_weights.npy",
+        "scaler.json",
+        "run.log",
+    ]
+    if expected_config.get("phase", {}).get("name") == "final":
+        mandatory += ["interventions.csv", "resource_accounting.csv"]
+    for name in mandatory:
+        path = run_dir / name
+        if not path.exists():
+            reasons.append(f"missing required file: {name}")
+        elif not path.is_file():
+            reasons.append(f"required path is not a file: {name}")
+    if reasons:
+        return False, reasons
+    try:
+        metrics = read_json(run_dir / "metrics.json")
+    except Exception as exc:
+        return False, [f"metrics.json unreadable: {exc}"]
+    if metrics.get("status") != "completed":
+        reasons.append("metrics status is not completed")
+    try:
+        history = pd.read_csv(run_dir / "history.csv")
+    except Exception as exc:
+        reasons.append(f"history.csv unreadable: {exc}")
+        history = pd.DataFrame()
+    expected_epochs = int(expected_config["training"]["epochs"])
+    if len(history) != expected_epochs:
+        reasons.append(f"history row count {len(history)} != expected {expected_epochs}")
+    if "epoch" not in history or history.empty or int(history["epoch"].max()) != expected_epochs:
+        reasons.append("history maximum epoch does not match expected final epoch")
+    run = expected_config.get("run", {})
+    checks = {
+        "dataset": run.get("dataset"),
+        "seed": run.get("seed"),
+        "depth": run.get("depth"),
+        "method": run.get("method"),
+        "mode": expected_config.get("phase", {}).get("name"),
+    }
+    for key, expected in checks.items():
+        if expected is None:
+            continue
+        actual = metrics.get(key) if key != "mode" else metrics.get("phase")
+        if actual != expected:
+            reasons.append(f"{key} mismatch: {actual!r} != {expected!r}")
+    training = expected_config["training"]
+    saved_training = metrics.get("training", {})
+    if saved_training:
+        if saved_training.get("base_shots") != training["base_shots"]:
+            reasons.append("base shots mismatch")
+        if saved_training.get("intervention_shots") != training["intervention_shots"]:
+            reasons.append("intervention shots mismatch")
+    elif len(history):
+        base = int(training["base_shots"])
+        inter = int(training["intervention_shots"])
+        shots = set(pd.to_numeric(history.get("current_shots", pd.Series(dtype=float)), errors="coerce").dropna().astype(int))
+        if shots and not shots.issubset({base, inter}):
+            reasons.append("history current_shots contain unexpected values")
+    expected_hash = expected_config.get("config_hash")
+    if expected_hash and metrics.get("config_hash") != expected_hash:
+        reasons.append("configuration hash mismatch")
+    numeric_required = [
+        ("test_metrics", "balanced_accuracy"),
+        ("validation_metrics", "balanced_accuracy"),
+        ("resource_metrics", "cumulative_shots"),
+    ]
+    for group, key in numeric_required:
+        value = metrics.get(group, {}).get(key)
+        if value is None or (isinstance(value, float) and not np.isfinite(value)):
+            reasons.append(f"required numerical metric is missing or NaN: {group}.{key}")
+    if len(history):
+        for col in ["train_loss", "validation_loss", "gradient_norm"]:
+            if col in history and history[col].isna().any():
+                reasons.append(f"history contains NaN in {col}")
+    return len(reasons) == 0, reasons
+
+
 class Timer:
     """Small wall-clock timer."""
 
@@ -156,4 +252,3 @@ class Timer:
 
     def elapsed(self) -> float:
         return float(time.perf_counter() - self.start)
-
