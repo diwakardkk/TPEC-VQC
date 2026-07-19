@@ -152,9 +152,8 @@ def run_training(
                 "elapsed_seconds": timer.elapsed(),
             }
             history_rows.append(row)
-            if method != "trajectory_collection":
-                trigger_update = controller.update(epoch, history_rows)
-                history_rows[-1].update(trigger_update)
+            trigger_update = controller.update(epoch, history_rows)
+            history_rows[-1].update(trigger_update)
         history = pd.DataFrame(history_rows)
         events = stagnation_events(
             history,

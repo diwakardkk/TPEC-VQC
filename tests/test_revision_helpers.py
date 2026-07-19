@@ -5,7 +5,9 @@ import pandas as pd
 
 from src.accounting import epoch_resource_accounting
 from src.calibration import select_trigger
+from src.config import load_phase_config
 from src.metrics import match_warning_events
+from src.trainer import run_training
 from src.triggers import matched_random_intervals
 
 
@@ -65,3 +67,15 @@ def test_select_trigger_exploratory_fallback() -> None:
     selected, status = select_trigger(grid)
     assert status == "exploratory"
     assert selected["family"] == "fixed"
+
+
+def test_development_trajectory_records_trigger_statistics(tmp_path, monkeypatch) -> None:
+    cfg = load_phase_config("development")
+    cfg["phase"]["output_root"] = str(tmp_path / "outputs" / "development")
+    cfg["training"]["epochs"] = 16
+    cfg["config_hash"] = "test-hash"
+    metrics = run_training("make_circles", 1, 101, "trajectory_collection", cfg, "default.qubit")
+    assert metrics["status"] == "completed"
+    history = pd.read_csv(tmp_path / "outputs" / "development" / "runs" / "make_circles" / "depth_1" / "seed_101" / "trajectory_collection" / "history.csv")
+    assert history["gradient_ratio"].notna().any()
+    assert "rho_detrended" in history
