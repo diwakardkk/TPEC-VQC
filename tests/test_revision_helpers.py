@@ -8,7 +8,7 @@ from src.calibration import select_trigger
 from src.config import load_phase_config
 from src.metrics import match_warning_events
 from src.trainer import run_training
-from src.triggers import matched_random_intervals
+from src.triggers import TriggerController, matched_random_intervals
 
 
 def test_warning_matching_is_one_to_one() -> None:
@@ -44,6 +44,19 @@ def test_matched_random_count_and_no_overlap_revision() -> None:
     assert len(intervals) == 2
     assert intervals[0][0] >= 15
     assert intervals[0][1] < intervals[1][0]
+
+
+def test_matched_random_records_active_interval_start() -> None:
+    cfg = load_phase_config("final")
+    controller = TriggerController("matched_random", cfg, matched_intervals=[(15, 19)])
+    rows = []
+    for epoch in range(1, 16):
+        rows.append({"epoch": epoch, "gradient_norm": 1.0, "train_loss": 1.0})
+        update = controller.update(epoch, rows)
+    assert update["warning_emitted"] is True
+    assert update["intervention_scheduled"] is True
+    assert controller.intervention_records[0]["actual_start_epoch"] == 15
+    assert controller.intervention_records[0]["actual_end_epoch"] == 19
 
 
 def test_select_trigger_exploratory_fallback() -> None:

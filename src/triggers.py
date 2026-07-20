@@ -168,7 +168,13 @@ class TriggerController:
         persistence_met = self.method in {"loss_patience", "low_gradient", "tpec"} and self.consecutive >= tr["warning_persistence"]
         matched_start = self.method == "matched_random" and condition
         state = self._state(epoch)
-        can_start = self.interventions_started < max_int and state == "inactive"
+        matched_can_start = (
+            self.method == "matched_random"
+            and condition
+            and self.interventions_started < max_int
+            and not any(int(r["scheduled_start_epoch"]) == epoch for r in self.intervention_records)
+        )
+        can_start = matched_can_start or (self.interventions_started < max_int and state == "inactive")
         warning_emitted = bool((persistence_met or matched_start) and can_start)
         start_epoch = None
         end_epoch = None
